@@ -121,6 +121,7 @@ const useTasks = (db, userId, isAuthReady) => {
 
     setLoading(true);
 
+    // Note: The MVP uses a private collection path per user.
     const tasksCollectionPath = `artifacts/${appId}/users/${userId}/tasks`;
     const tasksQuery = query(collection(db, tasksCollectionPath));
 
@@ -128,8 +129,12 @@ const useTasks = (db, userId, isAuthReady) => {
       const tasksData = snapshot.docs.map(doc => ({
         id: doc.id,
         ...doc.data(),
+        // Ensure status is correctly set, default to 'todo' if missing
+        status: doc.data().status || 'todo', 
         dueDate: doc.data().dueDate?.toDate() || null, // Convert Timestamp back to Date
       }));
+      // Sort tasks by creation date (newest first)
+      tasksData.sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
       setTasks(tasksData);
       setLoading(false);
     }, (error) => {
@@ -268,7 +273,7 @@ const TaskCreator = ({ db, userId }) => {
 /**
  * Kanban Task Card
  */
-const TaskCard = ({ task, db, userId, onDragStart }) => {
+const TaskCard = ({ task, onDragStart }) => {
   const isOverdue = task.dueDate && task.dueDate < new Date() && task.status !== 'completed';
 
   const formatDate = (date) => {
@@ -306,7 +311,7 @@ const TaskCard = ({ task, db, userId, onDragStart }) => {
 /**
  * Kanban Column (Board)
  */
-const KanbanColumn = ({ status, tasks, db, userId, onDragStart, onDrop, onDragOver }) => {
+const KanbanColumn = ({ status, tasks, onDragStart, onDrop, onDragOver }) => {
   const statusConfig = STATUSES[status];
   
   if (!statusConfig) return null;
@@ -325,7 +330,7 @@ const KanbanColumn = ({ status, tasks, db, userId, onDragStart, onDrop, onDragOv
       </h3>
       <div className="flex-1 overflow-y-auto min-h-[100px] space-y-3">
         {tasks.map(task => (
-          <TaskCard key={task.id} task={task} db={db} userId={userId} onDragStart={onDragStart} />
+          <TaskCard key={task.id} task={task} onDragStart={onDragStart} />
         ))}
         {/* Placeholder for visual dropping cue */}
         <div className="h-10 border-2 border-dashed border-gray-300 rounded-lg opacity-50 flex items-center justify-center text-sm text-gray-500">
@@ -343,19 +348,29 @@ const KanbanColumn = ({ status, tasks, db, userId, onDragStart, onDrop, onDragOv
 const App = () => {
   const { db, userId, isAuthReady } = useFirebase();
   const { tasks, loading } = useTasks(db, userId, isAuthReady);
+  const [filter, setFilter] = useState('all'); // 'all' or 'assigned'
 
   // --- Task Filtering and Metrics ---
+  const filteredTasks = useMemo(() => {
+    if (filter === 'assigned') {
+      // In MVP, 'assigned' means assigned to the current user (userId)
+      return tasks.filter(task => task.assignee === userId);
+    }
+    return tasks;
+  }, [tasks, filter, userId]);
+
+
   const tasksByStatus = useMemo(() => {
-    return tasks.reduce((acc, task) => {
+    return filteredTasks.reduce((acc, task) => {
       acc[task.status] = acc[task.status] || [];
       acc[task.status].push(task);
       return acc;
     }, {});
-  }, [tasks]);
+  }, [filteredTasks]);
 
-  const totalTasks = tasks.length;
+  const totalTasks = filteredTasks.length;
   const completedTasks = tasksByStatus['completed']?.length || 0;
-  const overdueTasks = tasks.filter(t => t.dueDate && t.dueDate < new Date() && t.status !== 'completed').length;
+  const overdueTasks = filteredTasks.filter(t => t.dueDate && t.dueDate < new Date() && t.status !== 'completed').length;
 
   // --- Kanban Drag/Drop Logic ---
   const handleDragStart = (e, taskId) => {
@@ -373,6 +388,15 @@ const App = () => {
   const handleDragOver = (e) => {
     e.preventDefault(); // Necessary to allow dropping
   };
+
+  // Helper function for filter button styling
+  const getFilterButtonClasses = (key) => 
+    `px-4 py-2 text-sm font-semibold rounded-full transition duration-150 ${
+      filter === key 
+        ? 'bg-indigo-600 text-white shadow-md' 
+        : 'bg-white text-gray-700 hover:bg-indigo-50 hover:text-indigo-600'
+    }`;
+
 
   if (!isAuthReady || loading) {
     return (
@@ -397,11 +421,30 @@ const App = () => {
           User ID (For Sharing): <span className="ml-1 font-mono bg-gray-200 px-2 py-0.5 rounded text-xs">{userId}</span>
         </p>
       </header>
+      
+      {/* --- Filter Selector (New Addition) --- */}
+      <div className="mb-6 flex space-x-3 items-center">
+        <h3 className="text-lg font-semibold text-gray-800 flex items-center">
+            <ListFilter size={20} className="mr-2 text-indigo-500" /> View Filter:
+        </h3>
+        <button 
+          onClick={() => setFilter('all')} 
+          className={getFilterButtonClasses('all')}
+        >
+          All Tasks
+        </button>
+        <button 
+          onClick={() => setFilter('assigned')} 
+          className={getFilterButtonClasses('assigned')}
+        >
+          My Assigned Tasks
+        </button>
+      </div>
 
       {/* --- Phase I: Petpooja-style Dashboard Metrics --- */}
       <section className="flex flex-wrap gap-4 mb-8">
         <MetricCard 
-          title="Total Tasks" 
+          title={`Total Tasks (${filter === 'assigned' ? 'My View' : 'All'})`}
           value={totalTasks} 
           icon={ListFilter} 
           color="bg-gray-700"
@@ -441,9 +484,8 @@ const App = () => {
             <KanbanColumn
               key={status}
               status={status}
+              // Pass tasks filtered by the current view
               tasks={tasksByStatus[status] || []}
-              db={db}
-              userId={userId}
               onDragStart={handleDragStart}
               onDrop={handleDrop}
               onDragOver={handleDragOver}
